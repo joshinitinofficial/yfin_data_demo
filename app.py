@@ -11,7 +11,7 @@ import time
 
 # Set page configurations
 st.set_page_config(
-    page_title="Stock OHLC Data Hub",
+    page_title="Stock OHLC Data App",
     page_icon="📈",
     layout="wide",
     initial_sidebar_state="expanded"
@@ -88,7 +88,7 @@ interval_map = {
 
 # ----------------- MODE 1: SINGLE TICKER SEARCH -----------------
 if app_mode == "🔍 Single Ticker Search":
-    st.markdown("<h1 class='title-gradient'>📈 Stock Market Data Hub</h1>", unsafe_allow_html=True)
+    st.markdown("<h1 class='title-gradient'>📈 Stock Market Data App</h1>", unsafe_allow_html=True)
     st.markdown("<p class='subtitle'>Fetch historical OHLC data, visualize stock performance, and download custom CSV files.</p>", unsafe_allow_html=True)
 
     # Sidebar inputs specific to Single Ticker mode
