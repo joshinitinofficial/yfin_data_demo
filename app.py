@@ -74,7 +74,7 @@ st.markdown("""
 st.sidebar.markdown("# 🧭 Navigation")
 app_mode = st.sidebar.radio(
     "Choose Mode",
-    ["🔍 Single Ticker Search", "📦 Batch Import & Export"]
+    ["🔍 Single Ticker Search", "📦 Batch Import & Export", "🎯 Stock Screener"]
 )
 
 # Common defaults
@@ -514,3 +514,207 @@ elif app_mode == "📦 Batch Import & Export":
         
         *Note: If downloading Indian stocks from the NSE, you can upload symbols as `RELIANCE` and slide the **"Append '.NS' suffix to symbols"** toggle in the sidebar.*
         """)
+
+# ----------------- MODE 3: STOCK SCREENER -----------------
+elif app_mode == "🎯 Stock Screener":
+    st.markdown("<h1 class='title-gradient'>🎯 Stock Screener</h1>", unsafe_allow_html=True)
+    st.markdown("<p class='subtitle'>Upload a CSV file containing stock symbols, configure the Moving Average, and screen for stocks trading above the line.</p>", unsafe_allow_html=True)
+
+    # Initialize screener session states
+    if 'screener_results' not in st.session_state:
+        st.session_state['screener_results'] = None
+    if 'screener_failures' not in st.session_state:
+        st.session_state['screener_failures'] = []
+
+    # Sidebar inputs specific to Screener mode
+    st.sidebar.markdown("## ⚙️ Screener Configurations")
+    
+    screener_add_ns = st.sidebar.toggle(
+        "Append '.NS' suffix to symbols",
+        value=False,
+        key="screener_add_ns",
+        help="Enable this to append '.NS' suffix for Indian NSE Stocks"
+    )
+    
+    ma_period = st.sidebar.number_input(
+        "Moving Average Period (Days)",
+        min_value=2,
+        max_value=500,
+        value=50,
+        step=1,
+        help="The number of periods (days) to calculate the moving average"
+    )
+    
+    ma_type = st.sidebar.selectbox(
+        "Moving Average Type",
+        options=["Simple Moving Average (SMA)", "Exponential Moving Average (EMA)"],
+        index=0
+    )
+    
+    st.sidebar.markdown("**Date Range**")
+    screener_start_date = st.sidebar.date_input("Start Date", default_start, key="screener_start")
+    screener_end_date = st.sidebar.date_input("End Date", today, key="screener_end")
+
+    # Main area uploader
+    st.markdown("### 1. Upload Stock Symbols List")
+    uploaded_file = st.file_uploader(
+        "Upload CSV file (Must contain a column named 'Symbol')", 
+        type=["csv"],
+        key="screener_uploader",
+        help="Upload the stock list CSV here. We'll extract tickers from the 'Symbol' column."
+    )
+
+    if uploaded_file is not None:
+        try:
+            df_upload = pd.read_csv(uploaded_file)
+            
+            # Find the 'Symbol' column case-insensitively
+            symbol_col = None
+            for col in df_upload.columns:
+                if col.strip().lower() == 'symbol':
+                    symbol_col = col
+                    break
+            
+            if symbol_col is None:
+                st.error("❌ Error: Could not find a 'Symbol' column in the uploaded CSV. Please check the file headers.")
+            else:
+                symbols = df_upload[symbol_col].dropna().unique()
+                symbols = [str(s).strip() for s in symbols if str(s).strip()]
+                
+                st.success(f"CSV uploaded successfully! Found **{len(symbols)}** unique stock symbol(s).")
+                
+                with st.expander("🔍 Preview uploaded symbols"):
+                    col_preview = st.columns(5)
+                    for i, sym in enumerate(symbols[:25]):
+                        with col_preview[i % 5]:
+                            st.code(sym + (".NS" if screener_add_ns else ""))
+                    if len(symbols) > 25:
+                        st.caption(f"... and {len(symbols) - 25} more symbols.")
+
+                st.markdown("---")
+                st.markdown("### 2. Run Screener")
+                
+                if screener_start_date > screener_end_date:
+                    st.error("Error: Start Date must be before or equal to End Date.")
+                else:
+                    run_screen = st.sidebar.button("🚀 Run Screener", width="stretch")
+                    
+                    if run_screen:
+                        progress_bar = st.progress(0.0)
+                        status_text = st.empty()
+                        
+                        results = []
+                        failures = []
+                        
+                        for idx, sym in enumerate(symbols):
+                            query_symbol = sym + ".NS" if screener_add_ns else sym
+                            status_text.markdown(f"Screening **{query_symbol}** ({idx+1}/{len(symbols)})...")
+                            progress_bar.progress(idx / len(symbols))
+                            
+                            try:
+                                # Fetch extra days before start_date to make sure MA calculation is accurate
+                                start_buffer_date = screener_start_date - datetime.timedelta(days=int(ma_period * 1.5) + 10)
+                                stock = yf.Ticker(query_symbol)
+                                df_sym = stock.history(start=start_buffer_date, end=screener_end_date, interval="1d")
+                                
+                                if df_sym.empty or len(df_sym) < ma_period:
+                                    failures.append((sym, f"Not enough data (needed at least {ma_period} days)"))
+                                else:
+                                    df_sym = df_sym.copy()
+                                    df_sym.index = df_sym.index.tz_localize(None)
+                                    if ma_type.startswith("Simple"):
+                                        df_sym['MA'] = df_sym['Close'].rolling(window=int(ma_period)).mean()
+                                    else:
+                                        df_sym['MA'] = df_sym['Close'].ewm(span=int(ma_period), adjust=False).mean()
+                                    
+                                    # Filter to user's desired date range
+                                    df_filtered = df_sym.loc[pd.Timestamp(screener_start_date):pd.Timestamp(screener_end_date)]
+                                    if df_filtered.empty:
+                                        failures.append((sym, "No data in the requested date range after filtering"))
+                                    else:
+                                        latest_row = df_filtered.iloc[-1]
+                                        latest_close = latest_row['Close']
+                                        latest_ma = latest_row['MA']
+                                        
+                                        if pd.isna(latest_ma):
+                                            failures.append((sym, "Calculated Moving Average value is NaN"))
+                                        else:
+                                            is_above = latest_close > latest_ma
+                                            pct_diff = ((latest_close - latest_ma) / latest_ma) * 100
+                                            
+                                            results.append({
+                                                "Symbol": sym,
+                                                "Latest Close": latest_close,
+                                                f"MA ({ma_period})": latest_ma,
+                                                "% Above MA": pct_diff,
+                                                "Status": "Above" if is_above else "Below",
+                                                "Volume": int(latest_row['Volume']) if 'Volume' in latest_row else 0
+                                            })
+                            except Exception as e:
+                                failures.append((sym, str(e)))
+                            
+                            time.sleep(0.05)
+                            
+                        progress_bar.progress(1.0)
+                        status_text.success("🎉 Screening complete!")
+                        
+                        df_res = pd.DataFrame(results)
+                        st.session_state['screener_results'] = df_res
+                        st.session_state['screener_failures'] = failures
+
+                    if st.session_state['screener_results'] is not None:
+                        df_res = st.session_state['screener_results']
+                        failures = st.session_state['screener_failures']
+                        
+                        if df_res.empty:
+                            st.warning("No stocks had valid data for screening.")
+                        else:
+                            # Filter to only show stocks ABOVE the moving average
+                            df_above = df_res[df_res['Status'] == 'Above'].copy()
+                            
+                            # Layout metrics
+                            col_m1, col_m2, col_m3 = st.columns(3)
+                            with col_m1:
+                                st.metric("Total Screened", len(df_res))
+                            with col_m2:
+                                st.metric("Stocks Above MA", len(df_above), delta=f"{len(df_above)/len(df_res)*100:.1f}%")
+                            with col_m3:
+                                st.metric("Stocks Below MA", len(df_res) - len(df_above))
+                            
+                            st.markdown("### 📈 Stocks Trading Above the Moving Average")
+                            if df_above.empty:
+                                st.info("No stocks are currently trading above their moving average.")
+                            else:
+                                # Format decimals
+                                df_above['Latest Close'] = df_above['Latest Close'].round(2)
+                                df_above[f'MA ({ma_period})'] = df_above[f'MA ({ma_period})'].round(2)
+                                df_above['% Above MA'] = df_above['% Above MA'].round(2)
+                                
+                                st.dataframe(df_above, width="stretch", hide_index=True)
+                                
+                                # Download option
+                                csv_data = df_above.to_csv(index=False).encode('utf-8')
+                                st.download_button(
+                                    label="⬇️ Download Screened Stocks CSV",
+                                    data=csv_data,
+                                    file_name=f"screener_above_ma{ma_period}_{today}.csv",
+                                    mime="text/csv",
+                                    width="stretch"
+                                )
+                                
+                            # Show all results in an expander
+                            with st.expander("📋 Show All Screened Stocks (Above & Below)"):
+                                df_res_formatted = df_res.copy()
+                                df_res_formatted['Latest Close'] = df_res_formatted['Latest Close'].round(2)
+                                df_res_formatted[f'MA ({ma_period})'] = df_res_formatted[f'MA ({ma_period})'].round(2)
+                                df_res_formatted['% Above MA'] = df_res_formatted['% Above MA'].round(2)
+                                st.dataframe(df_res_formatted, width="stretch", hide_index=True)
+                        
+                        if failures:
+                            with st.expander(f"⚠️ Show failures / missing data ({len(failures)} symbol(s))"):
+                                for fail_sym, reason in failures:
+                                    st.write(f"- **{fail_sym}**: {reason}")
+        except Exception as e:
+            st.error(f"Error reading CSV file: {str(e)}")
+    else:
+        st.info("👈 Use the sidebar config and upload a CSV file above to begin.")
